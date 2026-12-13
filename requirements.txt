@@ -1,0 +1,6 @@
+numpy>=1.26,<3
+opencv-python>=4.11,<5
+Pillow>=11,<13
+windows-capture==2.0.1
+pywin32>=308
+psutil>=6
