@@ -5,13 +5,13 @@ use std::{path::PathBuf,sync::{Arc,atomic::Ordering},time::{Duration,Instant}};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab { Picker, Coordinates, Detection, Timing }
 
-pub struct App{tab:SettingsTab,c:Config,path:PathBuf,windows:Vec<Choice>,children:Vec<Choice>,hwnd:isize,child:isize,session:Option<Arc<Shared>>,mode:Mode,notice:String,allow:bool,selected:usize,hover:Option<Pt>,picked:Option<Pt>,frozen:bool,picture:Option<Picture>,texture:Option<TextureHandle>,last_seq:u64,zoom:f32,metrics_at:Instant,counts:(u64,u64,u64),rates:(f64,f64,f64)}
+pub struct App{tab:SettingsTab,show_settings:bool,show_regions:bool,c:Config,path:PathBuf,windows:Vec<Choice>,children:Vec<Choice>,hwnd:isize,child:isize,session:Option<Arc<Shared>>,mode:Mode,notice:String,allow:bool,selected:usize,hover:Option<Pt>,picked:Option<Pt>,frozen:bool,picture:Option<Picture>,texture:Option<TextureHandle>,last_seq:u64,zoom:f32,metrics_at:Instant,counts:(u64,u64,u64),rates:(f64,f64,f64)}
 impl App{
- pub fn new(cc:&eframe::CreationContext<'_>)->Self{apply_theme(&cc.egui_ctx);let path=std::env::current_exe().ok().and_then(|p|p.parent().map(|p|p.join("config.json"))).unwrap_or_else(||PathBuf::from("config.json"));let (mut c,notice)=match std::fs::read_to_string(&path){Ok(s)=>match serde_json::from_str(&s){Ok(c)=>(c,"Config loaded".into()),Err(e)=>(Config::default(),format!("Invalid config: {e}; defaults in memory"))},Err(_)=>(Config::default(),"Using defaults; save to create config.json".into())};c.refresh_ms=c.refresh_ms.max(engine::MIN_REFRESH_MS);let mut a=Self{tab:SettingsTab::Picker,c,path,windows:vec![],children:vec![],hwnd:0,child:0,session:None,mode:Mode::Camera,notice,allow:false,selected:0,hover:None,picked:None,frozen:false,picture:None,texture:None,last_seq:0,zoom:18.,metrics_at:Instant::now(),counts:(0,0,0),rates:(0.,0.,0.)};a.refresh_windows();a}
+ pub fn new(cc:&eframe::CreationContext<'_>)->Self{apply_theme(&cc.egui_ctx);let path=std::env::current_exe().ok().and_then(|p|p.parent().map(|p|p.join("config.json"))).unwrap_or_else(||PathBuf::from("config.json"));let (mut c,notice)=match std::fs::read_to_string(&path){Ok(s)=>match serde_json::from_str(&s){Ok(c)=>(c,"Config loaded".into()),Err(e)=>(Config::default(),format!("Invalid config: {e}; defaults in memory"))},Err(_)=>(Config::default(),"Using defaults; save to create config.json".into())};c.refresh_ms=c.refresh_ms.max(engine::MIN_REFRESH_MS);let mut a=Self{tab:SettingsTab::Picker,show_settings:true,show_regions:true,c,path,windows:vec![],children:vec![],hwnd:0,child:0,session:None,mode:Mode::Camera,notice,allow:false,selected:0,hover:None,picked:None,frozen:false,picture:None,texture:None,last_seq:0,zoom:18.,metrics_at:Instant::now(),counts:(0,0,0),rates:(0.,0.,0.)};a.refresh_windows();a}
  fn running(&self)->bool{self.session.as_ref().is_some_and(|s|!s.done.load(Ordering::Acquire))}
  fn refresh_windows(&mut self){self.windows=win::windows();if !self.windows.iter().any(|w|w.h==self.hwnd){self.hwnd=self.windows.first().map_or(0,|w|w.h);self.child=0;}self.refresh_children();}
  fn refresh_children(&mut self){self.children=if self.hwnd==0{vec![]}else{win::children(self.hwnd)};if !self.children.iter().any(|w|w.h==self.child){self.child=0;}}
- fn start(&mut self,m:Mode){if self.running(){self.notice="Stop current session first".into();return}if matches!(m,Mode::Live|Mode::Turbo)&&!self.allow{self.notice="Enable the purchase risk acknowledgement first".into();return}let mut c=self.c.clone();if m==Mode::Turbo{c.turbo();}match Target::new(self.hwnd,self.child).and_then(|t|capture::start(t,c,m)){Ok(s)=>{self.session=Some(s);self.mode=m;if m==Mode::Camera{self.tab=SettingsTab::Picker;}self.notice.clear();self.frozen=false;self.picture=None;self.texture=None;self.hover=None;self.picked=None;self.last_seq=0;self.metrics_at=Instant::now();self.counts=(0,0,0);self.rates=(0.,0.,0.);},Err(e)=>self.notice=e}}
+ fn start(&mut self,m:Mode){if self.running(){self.notice="Stop current session first".into();return}if matches!(m,Mode::Live|Mode::Turbo)&&!self.allow{self.notice="Enable the purchase risk acknowledgement first".into();return}let mut c=self.c.clone();if m==Mode::Turbo{c.turbo();}match Target::new(self.hwnd,self.child).and_then(|t|capture::start(t,c,m)){Ok(s)=>{self.session=Some(s);self.mode=m;self.show_settings=m==Mode::Camera;if m==Mode::Camera{self.tab=SettingsTab::Picker;}self.notice.clear();self.frozen=false;self.picture=None;self.texture=None;self.hover=None;self.picked=None;self.last_seq=0;self.metrics_at=Instant::now();self.counts=(0,0,0);self.rates=(0.,0.,0.);},Err(e)=>self.notice=e}}
  fn stop(&self){if let Some(s)=&self.session{s.request_stop();}}
  fn test_click(&mut self){
   if self.running(){return}
@@ -38,6 +38,7 @@ const AMBER: Color32 = Color32::from_rgb(242, 191, 100);
 const RED: Color32 = Color32::from_rgb(239, 115, 122);
 
 fn apply_theme(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
     let mut style = (*ctx.style()).clone();
     let mut v = egui::Visuals::dark();
     v.panel_fill = BG;
@@ -45,6 +46,13 @@ fn apply_theme(ctx: &egui::Context) {
     v.extreme_bg_color = BG;
     v.faint_bg_color = PANEL;
     v.override_text_color = Some(TEXT);
+    v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1., TEXT);
+    v.widgets.inactive.fg_stroke = egui::Stroke::new(1., TEXT);
+    v.widgets.hovered.fg_stroke = egui::Stroke::new(1., TEXT);
+    v.widgets.active.fg_stroke = egui::Stroke::new(1., TEXT);
+    v.widgets.open.fg_stroke = egui::Stroke::new(1., TEXT);
+    v.widgets.open.bg_fill = CARD;
+    v.widgets.open.weak_bg_fill = CARD;
     v.widgets.noninteractive.bg_fill = PANEL;
     v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1., BORDER);
     v.widgets.inactive.bg_fill = CARD;
@@ -58,21 +66,18 @@ fn apply_theme(ctx: &egui::Context) {
     v.selection.bg_fill = Color32::from_rgb(36, 70, 101);
     v.selection.stroke = egui::Stroke::new(1., ACCENT);
     style.visuals = v;
-    style.spacing.item_spacing = Vec2::new(9., 7.);
-    style.spacing.button_padding = Vec2::new(10., 6.);
-    style.spacing.interact_size.y = 27.;
-    ctx.set_style(style);
+    style.spacing.item_spacing = Vec2::new(7., 5.);
+    style.spacing.button_padding = Vec2::new(8., 4.);
+    style.spacing.interact_size.y = 24.;
+    ctx.set_style_of(egui::Theme::Dark, style);
 }
 fn card() -> egui::Frame {
     egui::Frame::default().fill(PANEL).stroke(egui::Stroke::new(1., BORDER))
-        .corner_radius(8.).inner_margin(10.)
+        .corner_radius(6.).inner_margin(8.)
 }
 fn metric(ui: &mut egui::Ui, label: &str, value: String, accent: Color32) {
-    card().show(ui, |ui| {
-        ui.set_width(ui.available_width().max(0.));
-        ui.label(RichText::new(label).size(11.).color(MUTED));
-        ui.label(RichText::new(value).size(20.).strong().color(accent));
-    });
+    ui.label(RichText::new(label).size(11.).color(MUTED));
+    ui.label(RichText::new(value).size(17.).strong().color(accent));
 }
 fn num<T:egui::emath::Numeric>(ui:&mut egui::Ui,label:&str,v:&mut T){
     ui.label(label); ui.add(egui::DragValue::new(v)); ui.end_row();
@@ -93,11 +98,12 @@ impl App {
     fn toolbar(&mut self, ui:&mut egui::Ui, st:&Stats, running:bool){
         ui.horizontal_wrapped(|ui|{
             ui.label(RichText::new("STICKER").size(23.).strong().color(TEXT));
-            ui.label(RichText::new("PC / 5.4").size(15.).strong().color(ACCENT));
+            ui.label(RichText::new("PC / 5.5").size(15.).strong().color(ACCENT));
             ui.separator();
             dot(ui,if running {GREEN} else {MUTED});
             ui.label(RichText::new(if running {format!("{:?}",self.mode)} else {"Idle".into()}).strong());
-            ui.label(RichText::new("Rust  /  Direct3D 11").small().color(MUTED));
+            ui.label(RichText::new("Rust / D3D11").small().color(MUTED));
+            if ui.button(if self.show_settings {"Hide settings"} else {"Settings"}).clicked(){self.show_settings=!self.show_settings;}
         });
         ui.add_space(3.);
         ui.add_enabled_ui(!running,|ui|{
@@ -162,6 +168,7 @@ impl App {
                 }
                 SettingsTab::Detection=>{
                     ui.label(RichText::new("Recognition and colors").strong());
+                    ui.label(RichText::new("Buy check: sample the button background, not white lettering. Preview shows all contours, even when RGB rejects a row.").small().color(MUTED));
                     ui.add_enabled_ui(editable,|ui|{
                         egui::Grid::new("detect").num_columns(2).show(ui,|ui|{
                             num(ui,"Slots",&mut self.c.slot_count);num(ui,"Slot height",&mut self.c.slot_height);
@@ -197,7 +204,7 @@ impl App {
         });
     }
     fn dashboard(&mut self,ui:&mut egui::Ui,st:&Stats,running:bool){
-        let cols=if ui.available_width()>=650. {4} else if ui.available_width()>=340. {2} else {1};
+        let cols=if ui.available_width()>=440. {4} else {2};
         let values=[("WGC FPS",if running {format!("{:.1}",self.rates.0)} else {"—".into()},ACCENT),
             ("Scan FPS",if running {format!("{:.1}",self.rates.1)} else {"—".into()},ACCENT),
             ("GPU copy + Map",format!("{:.2} ms",st.prep_ms),TEXT),
@@ -206,29 +213,34 @@ impl App {
             ("Dropped / sec",if running {format!("{:.1}",self.rates.2)} else {"—".into()},MUTED),
             ("Last attempt",format!("{:.2} ms",st.last_action_ms),TEXT),
             ("Attempts",st.attempts.to_string(),GREEN)];
-        for chunk in values.chunks(cols){ui.columns(cols,|uis|{for (u,(name,val,col)) in uis.iter_mut().zip(chunk){metric(u,name,val.clone(),*col);}});}
+        card().show(ui,|ui|{for (i,chunk) in values.chunks(cols).enumerate(){if i>0{ui.separator();}ui.columns(cols,|uis|{for (u,(name,val,col)) in uis.iter_mut().zip(chunk){metric(u,name,val.clone(),*col);}});}});
         ui.add_space(7.);
         card().show(ui,|ui|{
             ui.horizontal_wrapped(|ui|{
                 ui.heading("Recognition");ui.label(RichText::new(format!("{} / {} rows",st.rows.len(),self.c.slot_count)).small().color(MUTED));
             });
-            ui.label(RichText::new("ROI only · full preview paused").small().color(MUTED));
+            ui.label(RichText::new(format!("Buy RGB must be < #{:06X} · contour threshold > {}",self.c.buy_color_max,self.c.contours)).small().color(MUTED));
+            ui.label(RichText::new("Preview shows actual contours; Live/Turbo skips RGB-rejected regions.").small().color(MUTED));
             ui.separator();
             if st.rows.is_empty(){ui.label("Start Preview / FPS to inspect the current slots.");}
             else{
                 // Keep rows compact and use available space rather than a fixed tiny table.
                 egui::Grid::new("rows54").num_columns(4).min_col_width(((ui.available_width()-36.)/4.).max(36.)).striped(true).show(ui,|ui|{
-                    for title in ["Slot","Contours","Pixel RGB","Candidate"]{ui.label(RichText::new(title).small().strong().color(MUTED));}ui.end_row();
+                    for title in ["Slot","Contours","Check RGB","Result"]{ui.label(RichText::new(title).small().strong().color(MUTED));}ui.end_row();
                     for r in &st.rows{
-                        ui.label(RichText::new(format!("{:02}",r.index+1)).strong());ui.monospace(r.count.to_string());color_chip(ui,r.color);
-                        ui.horizontal(|ui|{dot(ui,if r.hit{GREEN}else{MUTED});ui.label(RichText::new(if r.hit{"YES"}else{"—"}).color(if r.hit{GREEN}else{MUTED}));});ui.end_row();
+                        let blocked=r.color>=self.c.buy_color_max;
+                        let skipped=blocked&&matches!(self.mode,Mode::Live|Mode::Turbo);
+                        ui.label(RichText::new(format!("{:02}",r.index+1)).strong());
+                        ui.monospace(if skipped{"—".into()}else{r.count.to_string()});color_chip(ui,r.color);
+                        let (label,col)=if blocked{("RGB blocked",AMBER)}else if r.hit{("Match",GREEN)}else{("No contours",MUTED)};
+                        ui.label(RichText::new(label).color(col));ui.end_row();
                     }
                 });
             }
         });
         ui.add_space(7.);
         card().show(ui,|ui|{
-            egui::CollapsingHeader::new("Diagnostics").default_open(true).show(ui,|ui|{
+            egui::CollapsingHeader::new("Diagnostics").default_open(false).show(ui,|ui|{
                 ui.horizontal_wrapped(|ui|{
                     ui.label(format!("Received {}",st.received));ui.separator();ui.label(format!("Analyzed {}",st.analyzed));ui.separator();ui.label(RichText::new(format!("Rejected {}",st.rejected)).color(if st.rejected>0{AMBER}else{MUTED}));ui.separator();ui.label(format!("Queued clicks {}",st.clicks));
                 });
@@ -243,11 +255,30 @@ impl App {
     }
     fn camera_view(&mut self,ui:&mut egui::Ui){
         ui.heading("Calibration preview");
-        ui.label(RichText::new("Click to lock a pixel. Use the picker on the right to save XY and RGB.").small().color(MUTED));
+        ui.label(RichText::new("Click to lock a pixel. Use the picker to save XY and RGB.").small().color(MUTED));
+        ui.checkbox(&mut self.show_regions,"Show calibration overlay");
+        if self.show_regions{ui.horizontal_wrapped(|ui|{ui.label(RichText::new("Green: sticker ROI").color(GREEN));ui.label(RichText::new("Blue: buy check").color(ACCENT));ui.label(RichText::new("Orange: buy click").color(AMBER));});}
         if let (Some(t),Some(im))=(&self.texture,&self.picture){
             let available=ui.available_size();let k=(available.x/im.w as f32).min((available.y-30.).max(1.)/im.h as f32).min(2.);
             let size=Vec2::new(im.w as f32*k,im.h as f32*k);let r=ui.add(egui::Image::new((t.id(),size)).sense(egui::Sense::click()));
             if let Some(pos)=r.hover_pos(){let q=pos-r.rect.min;let p=[((q.x/r.rect.width()*im.w as f32)as u32).min(im.w-1),((q.y/r.rect.height()*im.h as f32)as u32).min(im.h-1)];self.hover=Some(p);if r.clicked(){self.picked=Some(p);}}
+            if self.show_regions {
+                let painter=ui.painter().with_clip_rect(r.rect);
+                let to_pos=|x:u32,y:u32|r.rect.min+Vec2::new(x as f32*r.rect.width()/im.w as f32,y as f32*r.rect.height()/im.h as f32);
+                for i in 0..self.c.slot_count.min(50){
+                    let d=i.saturating_mul(self.c.slot_height);
+                    let a=self.c.top;let b=self.c.bottom;
+                    if a[0]<b[0]&&a[1]<b[1]&&b[0]<=im.w&&b[1].saturating_add(d)<=im.h {
+                        let rr=egui::Rect::from_min_max(to_pos(a[0],a[1]+d),to_pos(b[0],b[1]+d));
+                        painter.rect_stroke(rr,0.,egui::Stroke::new(1.5,GREEN),egui::StrokeKind::Inside);
+                        painter.text(rr.left_top(),egui::Align2::RIGHT_TOP,(i+1).to_string(),egui::FontId::monospace(10.),GREEN);
+                    }
+                    for (p,col) in [(self.c.point(7),ACCENT),(self.c.buy,AMBER)] {
+                        let y=p[1].saturating_add(d);
+                        if p[0]<im.w&&y<im.h{let q=to_pos(p[0],y);painter.circle_stroke(q,4.,egui::Stroke::new(1.5,col));}
+                    }
+                }
+            }
             if let Some(p)=self.picked.or(self.hover){if p[0]<im.w&&p[1]<im.h{let center=r.rect.min+Vec2::new((p[0]as f32+0.5)*k,(p[1]as f32+0.5)*k);ui.painter().circle_stroke(center,5.,egui::Stroke::new(1.5,GREEN));}}
             ui.label(RichText::new(format!("Client {} × {}",im.w,im.h)).color(MUTED));
         }else{ui.label("Waiting for the first camera frame…");}
@@ -259,9 +290,9 @@ impl eframe::App for App {
         let st=self.sync(ctx);let running=self.running();
         egui::TopBottomPanel::top("toolbar54").frame(egui::Frame::default().fill(PANEL).inner_margin(12.)).show(ctx,|ui|self.toolbar(ui,&st,running));
         egui::TopBottomPanel::bottom("footer54").frame(egui::Frame::default().fill(PANEL).inner_margin(8.)).show(ctx,|ui|{
-            ui.horizontal_wrapped(|ui|{ui.label(RichText::new("V5.4 / GUI").small().color(MUTED));ui.separator();ui.label(RichText::new("No price check · TURBO blind confirm · Esc to stop in active window").small().color(AMBER));});
+            ui.horizontal_wrapped(|ui|{ui.label(RichText::new("V5.5 / GUI").small().color(MUTED));ui.separator();ui.label(RichText::new("No price check · TURBO blind confirm · Esc to stop in active window").small().color(AMBER));});
         });
-        egui::SidePanel::right("settings54").default_width(330.).min_width(260.).resizable(true).frame(egui::Frame::default().fill(PANEL).inner_margin(12.)).show(ctx,|ui|self.settings(ui,running));
+        if self.show_settings{egui::SidePanel::right("settings55").default_width(290.).min_width(235.).resizable(true).frame(egui::Frame::default().fill(PANEL).inner_margin(9.)).show(ctx,|ui|self.settings(ui,running));}
         egui::CentralPanel::default().frame(egui::Frame::default().fill(BG).inner_margin(12.)).show(ctx,|ui|{
             if self.mode==Mode::Camera&&(running||self.picture.is_some()){self.camera_view(ui);}else{egui::ScrollArea::vertical().show(ui,|ui|self.dashboard(ui,&st,running));}
         });
