@@ -2,6 +2,8 @@ use serde::{Serialize, Deserialize};
 use image::GrayImage;
 use imageproc::{edges::canny, contours::{find_contours, BorderType}};
 
+pub const MIN_REFRESH_MS: u64 = 4000;
+pub const STUCK_CHECK_MS: u64 = 2000;
 pub type Pt = [u32; 2];
 pub const KEYS: [&str; 12] = ["top","bottom","buy","confirm","update","cancel","okey","buy_check","confirm_check","update_check","cancel_check","okey_check"];
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -15,7 +17,7 @@ pub struct Config {
     pub default_interval: bool,
 }
 impl Default for Config {
-    fn default() -> Self { Self { top:[615,238],bottom:[638,259],buy:[915,247],confirm:[520,603],update:[303,202],cancel:[40,83],okey:[488,575],buy_check:None,confirm_check:None,update_check:None,cancel_check:None,okey_check:None,slot_count:13,slot_height:50,contours:1,canny_low:80,canny_high:160,min_contour_area:0.,buy_color_max:14015725,confirm_color:Some(15967540),update_color:Some(15724784),cancel_color:Some(16711422),ok_color:Some(15593975),refresh_ms:1000,confirm_wait_ms:80,confirm_clicks:1,after_confirm_ms:100,refresh_gap_ms:20,refresh_settle_ms:100,max_attempts:1,default_interval:false } }
+    fn default() -> Self { Self { top:[615,238],bottom:[638,259],buy:[915,247],confirm:[520,603],update:[303,202],cancel:[40,83],okey:[488,575],buy_check:None,confirm_check:None,update_check:None,cancel_check:None,okey_check:None,slot_count:13,slot_height:50,contours:1,canny_low:80,canny_high:160,min_contour_area:0.,buy_color_max:14015725,confirm_color:Some(15967540),update_color:Some(15724784),cancel_color:Some(16711422),ok_color:Some(15593975),refresh_ms:4000,confirm_wait_ms:80,confirm_clicks:1,after_confirm_ms:100,refresh_gap_ms:20,refresh_settle_ms:100,max_attempts:1,default_interval:false } }
 }
 impl Config {
     pub fn point(&self,k:usize)->Pt { match k {0=>self.top,1=>self.bottom,2=>self.buy,3=>self.confirm,4=>self.update,5=>self.cancel,6=>self.okey,7=>self.buy_check.unwrap_or(self.buy),8=>self.confirm_check.unwrap_or(self.confirm),9=>self.update_check.unwrap_or(self.update),10=>self.cancel_check.unwrap_or(self.cancel),_=>self.okey_check.unwrap_or(self.okey)} }
