@@ -15,13 +15,41 @@ struct Capture{flags:Flags,staging:ID3D11Texture2D,last_ts:i64,last_preview:Inst
 impl GraphicsCaptureApiHandler for Capture{
  type Flags=Flags;type Error=Failure;
  fn new(ctx:Context<Flags>)->Res<Self>{let flags=ctx.flags;let aw=flags.regions.iter().map(|r|r.w).max().ok_or("No regions")?;let ah=flags.regions.iter().try_fold(0u32,|a,r|a.checked_add(r.h)).ok_or("Atlas overflow")?;if aw==0||ah==0||aw>16384||ah>16384||aw as u64*ah as u64>16_777_216{return Err("Invalid atlas dimensions".into())}let d=D3D11_TEXTURE2D_DESC{Width:aw,Height:ah,MipLevels:1,ArraySize:1,Format:windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,SampleDesc:DXGI_SAMPLE_DESC{Count:1,Quality:0},Usage:D3D11_USAGE_STAGING,BindFlags:0,CPUAccessFlags:D3D11_CPU_ACCESS_READ.0 as u32,MiscFlags:0};let mut t=None;unsafe{ctx.device.CreateTexture2D(&d,None,Some(&mut t))?}Ok(Self{flags,staging:t.ok_or("No texture")?,last_ts:-1,last_preview:Instant::now()-Duration::from_secs(1)})}
- fn on_frame_arrived(&mut self,frame:&mut Frame<'_>,control:InternalCaptureControl)->Res<()>{let s=&self.flags.shared;if s.stop.load(Ordering::Acquire){control.stop();return Ok(())}let start=Instant::now();let ts=frame.timestamp()?.Duration;if ts<=self.last_ts{return Ok(())}self.last_ts=ts;let Some(g)=self.flags.target.geometry.iter().find(|g|g.fw==frame.width()&&g.fh==frame.height()).copied() else{return Ok(())};
+ fn on_frame_arrived(&mut self,frame:&mut Frame<'_>,control:InternalCaptureControl)->Res<()>{let s=&self.flags.shared;if s.stop.load(Ordering::Acquire){control.stop();return Ok(())}let start=Instant::now();let source_ts=frame.timestamp()?.Duration;if source_ts<=self.last_ts{return Ok(())}self.last_ts=source_ts;let ts=normalize_source_ts(source_ts,win::qpc_100ns());let Some(g)=self.flags.target.geometry.iter().find(|g|g.fw==frame.width()&&g.fh==frame.height()).copied() else{return Ok(())};
  {let mut st=s.stats.lock().unwrap();st.captured+=1;st.last_source=ts;}
  if self.flags.mode==Mode::Camera&&self.last_preview.elapsed()<Duration::from_millis(65){return Ok(())}self.last_preview=Instant::now();
  let context=frame.device_context();let mut atlas_y=0;for r in &self.flags.regions{let b=D3D11_BOX{left:g.dx+r.x,top:g.dy+r.y,front:0,right:g.dx+r.x+r.w,bottom:g.dy+r.y+r.h,back:1};unsafe{context.CopySubresourceRegion(&self.staging,0,0,atlas_y,0,frame.as_raw_texture(),0,Some(&b));}atlas_y+=r.h;}
  let bytes=self.flags.regions.iter().map(|r|r.bytes()).sum();let mut payload=vec![0u8;bytes];let mut map=D3D11_MAPPED_SUBRESOURCE::default();unsafe{context.Map(&self.staging,0,D3D11_MAP_READ,0,Some(&mut map))?};let mut offset=0;let mut row=0;for r in &self.flags.regions{let n=r.w as usize*4;for _ in 0..r.h{let src=unsafe{std::slice::from_raw_parts((map.pData as *const u8).add(row*map.RowPitch as usize),n)};payload[offset..offset+n].copy_from_slice(src);offset+=n;row+=1;}}unsafe{context.Unmap(&self.staging,0)};
  let prep=start.elapsed().as_secs_f64()*1000.;if self.flags.mode==Mode::Camera{let mut st=s.stats.lock().unwrap();st.prep_ms=prep;st.analyzed+=1;st.age_ms=win::age_ms(ts);let seq=st.analyzed;drop(st);*s.picture.lock().unwrap()=Some(Picture{w:g.w,h:g.h,data:Arc::new(payload),seq});}else{let mut mail=s.mail.lock().unwrap();let dropped=mail.is_some();*mail=Some(Packet{ts,data:payload});drop(mail);let mut st=s.stats.lock().unwrap();st.prep_ms=prep;if dropped{st.dropped+=1}drop(st);s.wake.notify_one();}Ok(())}
  fn on_closed(&mut self)->Res<()>{self.flags.shared.status("Capture closed");self.flags.shared.request_stop();Ok(())}
+}
+// WGC can report a source timestamp slightly ahead of the callback's QPC.
+// Use the actual callback clock as an upper bound for small future offsets.
+// Preserve the original source timestamp for ordering/deduplication; never
+// turn an old frame or a large clock discrepancy into a fresh frame.
+const MAX_FUTURE_SKEW_100NS:i64=500_000; // 50 ms
+fn normalize_source_ts(source:i64,callback_now:i64)->i64 {
+    if callback_now>0 && source>callback_now && source.saturating_sub(callback_now)<=MAX_FUTURE_SKEW_100NS {
+        callback_now
+    } else { source }
+}
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+    #[test] fn observed_future_offset_is_normalized() {
+        assert_eq!(normalize_source_ts(10_049_300,10_000_000),10_000_000);
+    }
+    #[test] fn past_and_current_frames_keep_timestamp() {
+        assert_eq!(normalize_source_ts(9_000_000,10_000_000),9_000_000);
+        assert_eq!(normalize_source_ts(10_000_000,10_000_000),10_000_000);
+    }
+    #[test] fn large_clock_error_is_not_hidden() {
+        assert_eq!(normalize_source_ts(10_500_001,10_000_000),10_500_001);
+        assert_eq!(normalize_source_ts(10_000_000,0),10_000_000);
+    }
+    #[test] fn boundary_is_inclusive() {
+        assert_eq!(normalize_source_ts(10_500_000,10_000_000),10_000_000);
+    }
 }
 fn next(s:&Shared,after:i64)->Option<Packet>{let mut mail=s.mail.lock().unwrap();loop{if s.stop.load(Ordering::Acquire){return None}if let Some(p)=mail.take(){if p.ts>after{return Some(p)}}let (m,t)=s.wake.wait_timeout(mail,Duration::from_millis(100)).unwrap();mail=m;if t.timed_out(){return None}}}
 fn wait(s:&Shared,ms:u64)->bool{let until=Instant::now()+Duration::from_millis(ms);while !s.stop.load(Ordering::Acquire){let rem=until.saturating_duration_since(Instant::now());if rem.is_zero(){return true}if rem>Duration::from_millis(2){thread::sleep(rem.min(Duration::from_millis(2)));}else{thread::yield_now();}}false}
