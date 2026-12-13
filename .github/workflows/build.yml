@@ -1,0 +1,37 @@
+name: Build Sticker PC V4 (Windows x64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare Rust
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+          rustup default stable-x86_64-pc-windows-msvc
+
+      - name: Compile
+        run: cargo build --release --manifest-path native/Cargo.toml --target x86_64-pc-windows-msvc
+
+      - name: Prepare distribution
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/native/target/release
+          Copy-Item -Path *.py,*.bat,*.json,README.txt,requirements.txt -Destination dist/
+          Copy-Item native/target/x86_64-pc-windows-msvc/release/sticker-native-capture.exe dist/native/target/release/
+
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sticker_PC_V4_Windows_x64
+          path: dist/
