@@ -1,0 +1,45 @@
+
+    
+  
+name: Build Sticker PC V5 (Windows x64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, v5-native]
+    paths:
+      - 'v5/**'
+      - '.github/workflows/build-v5.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare Rust
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+          rustup default stable-x86_64-pc-windows-msvc
+          rustc --version
+      - name: Test
+        run: cargo test --release --manifest-path v5/Cargo.toml --target x86_64-pc-windows-msvc
+      - name: Build
+        run: cargo build --release --manifest-path v5/Cargo.toml --target x86_64-pc-windows-msvc
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item v5/target/x86_64-pc-windows-msvc/release/sticker-pc-v5.exe dist/
+          Copy-Item v5/config.json,v5/README.txt -Destination dist/
+          Copy-Item v5/Cargo.lock dist/ -ErrorAction Stop
+      - name: Upload EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sticker_PC_V5_Windows_x64
+          path: dist/
+          if-no-files-found: error
+
