@@ -23,7 +23,7 @@ impl App{
  fn save(&mut self){match serde_json::to_string_pretty(&self.c){Ok(json)=>{let r=std::fs::write(&self.path,json);self.notice=match r{Ok(())=>format!("Saved {}",self.path.display()),Err(e)=>e.to_string()};},Err(e)=>self.notice=e.to_string()}}
  fn color_at(&self,p:Pt)->Option<u32>{let im=self.picture.as_ref()?;if p[0]>=im.w||p[1]>=im.h{return None}let i=(p[1] as usize*im.w as usize+p[0] as usize)*4;Some(engine::color(&im.data[i..i+4]))}
  fn sync(&mut self,ctx:&egui::Context)->Stats{let Some(s)=&self.session else{return Stats::default()};let st=s.stats.lock().unwrap().clone();let dt=self.metrics_at.elapsed().as_secs_f64();if dt>=1.{self.rates=((st.captured-self.counts.0)as f64/dt,(st.analyzed-self.counts.1)as f64/dt,(st.dropped-self.counts.2)as f64/dt);self.counts=(st.captured,st.analyzed,st.dropped);self.metrics_at=Instant::now();}if !self.frozen{let p=s.picture.lock().unwrap().clone();if let Some(p)=p{if p.seq!=self.last_seq{let mut rgba=Vec::with_capacity(p.data.len());for b in p.data.chunks_exact(4){rgba.extend_from_slice(&[b[2],b[1],b[0],255]);}let im=ColorImage::from_rgba_unmultiplied([p.w as usize,p.h as usize],&rgba);if let Some(t)=&mut self.texture{t.set(im,TextureOptions::NEAREST);}else{self.texture=Some(ctx.load_texture("ldplayer",im,TextureOptions::NEAREST));}self.last_seq=p.seq;self.picture=Some(p);}}}st}
- fn pixel_editor(&mut self,ui:&mut egui::Ui){ui.heading("Pixel picker");ui.label("Hover the preview; click to lock. Use the zoom grid for precision.");ui.checkbox(&mut self.frozen,"Freeze preview");ui.add(egui::Slider::new(&mut self.zoom,10.0..=26.0).text("Zoom"));let p=self.picked.or(self.hover);if let (Some(p),Some(c))=(p,p.and_then(|p|self.color_at(p))){ui.horizontal(|ui|{let cc=Color32::from_rgb((c>>16)as u8,(c>>8)as u8,c as u8);let(rect,_)=ui.allocate_exact_size(Vec2::splat(24.),egui::Sense::hover());ui.painter().rect_filled(rect,3.,cc);ui.monospace(format!("{}, {} | #{c:06X} | {c}",p[0],p[1]));});let cell=self.zoom.min((ui.available_width()/9.).max(1.));let(rect,response)=ui.allocate_exact_size(Vec2::splat(cell*9.),egui::Sense::click());for y in 0..9{for x in 0..9{let px=p[0] as i64+x as i64-4;let py=p[1] as i64+y as i64-4;let col=if px<0||py<0{None}else{self.color_at([px as u32,py as u32])};let color=col.map_or(Color32::BLACK,|c|Color32::from_rgb((c>>16)as u8,(c>>8)as u8,c as u8));let a=rect.min+Vec2::new(x as f32*cell,y as f32*cell);ui.painter().rect_filled(egui::Rect::from_min_size(a,Vec2::splat(cell-1.)),0.,color);}}let center=egui::Rect::from_min_size(rect.min+Vec2::splat(cell*4.),Vec2::splat(cell-1.));ui.painter().rect_stroke(center,0.,egui::Stroke::new(2.,Color32::WHITE),egui::StrokeKind::Inside);if response.clicked(){if let Some(pos)=response.interact_pointer_pos(){let d=pos-rect.min;let px=p[0] as i64+(d.x/cell).floor() as i64-4;let py=p[1] as i64+(d.y/cell).floor() as i64-4;if px>=0&&py>=0&&self.color_at([px as u32,py as u32]).is_some(){self.picked=Some([px as u32,py as u32]);}}}ui.horizontal_wrapped(|ui|{if ui.button("Unlock").clicked(){self.picked=None;}if ui.button("Copy XY").clicked(){ui.ctx().copy_text(format!("{},{}",p[0],p[1]));}if ui.button("Copy RGB").clicked(){ui.ctx().copy_text(c.to_string());}});egui::ComboBox::from_id_salt("picker_key").selected_text(KEYS[self.selected]).show_ui(ui,|ui|{for (i,k) in KEYS.iter().enumerate(){ui.selectable_value(&mut self.selected,i,*k);}});let editable=!self.running()||self.mode==Mode::Camera;ui.add_enabled_ui(editable,|ui|{ui.horizontal_wrapped(|ui|{if ui.button("Set XY").clicked(){self.c.set_point(self.selected,p);}if ui.button("Set XY + color").clicked(){self.c.set_point(self.selected,p);self.c.set_color(self.selected,c);}});});}else{ui.label("Start Camera to select a pixel.");}}
+ fn pixel_editor(&mut self,ui:&mut egui::Ui){ui.heading("Pixel picker");ui.label("Hover the preview; click to lock. Use the zoom grid for precision.");ui.checkbox(&mut self.frozen,"Freeze preview");ui.add(egui::Slider::new(&mut self.zoom,10.0..=26.0).text("Zoom"));let p=self.picked.or(self.hover);if let (Some(p),Some(c))=(p,p.and_then(|p|self.color_at(p))){ui.horizontal(|ui|{let cc=Color32::from_rgb((c>>16)as u8,(c>>8)as u8,c as u8);let(rect,_)=ui.allocate_exact_size(Vec2::splat(24.),egui::Sense::hover());ui.painter().rect_filled(rect,3.,cc);ui.monospace(format!("{}, {} | #{c:06X} | {c}",p[0],p[1]));});let cell=self.zoom.min((ui.available_width()/9.).max(1.));let(rect,response)=ui.allocate_exact_size(Vec2::splat(cell*9.),egui::Sense::click());for y in 0..9{for x in 0..9{let px=p[0] as i64+x as i64-4;let py=p[1] as i64+y as i64-4;let col=if px<0||py<0{None}else{self.color_at([px as u32,py as u32])};let color=col.map_or(Color32::BLACK,|c|Color32::from_rgb((c>>16)as u8,(c>>8)as u8,c as u8));let a=rect.min+Vec2::new(x as f32*cell,y as f32*cell);ui.painter().rect_filled(egui::Rect::from_min_size(a,Vec2::splat(cell-1.)),0.,color);}}let center=egui::Rect::from_min_size(rect.min+Vec2::splat(cell*4.),Vec2::splat(cell-1.));ui.painter().rect_stroke(center,0.,egui::Stroke::new(2.,Color32::WHITE),egui::StrokeKind::Inside);if response.clicked(){if let Some(pos)=response.interact_pointer_pos(){let d=pos-rect.min;let px=p[0] as i64+(d.x/cell).floor() as i64-4;let py=p[1] as i64+(d.y/cell).floor() as i64-4;if px>=0&&py>=0&&self.color_at([px as u32,py as u32]).is_some(){self.picked=Some([px as u32,py as u32]);}}}ui.horizontal_wrapped(|ui|{if ui.button("Unlock").clicked(){self.picked=None;}if ui.button("Copy XY").clicked(){ui.ctx().copy_text(format!("{},{}",p[0],p[1]));}if ui.button("Copy RGB").clicked(){ui.ctx().copy_text(c.to_string());}});egui::ComboBox::from_id_salt("picker_key").selected_text(KEYS[self.selected]).show_ui(ui,|ui|{for (i,k) in KEYS.iter().enumerate(){ui.selectable_value(&mut self.selected,i,*k);}});let editable=!self.running()||self.mode==Mode::Camera;ui.add_enabled_ui(editable,|ui|{ui.horizontal_wrapped(|ui|{if ui.button("Set XY").clicked(){self.c.set_point(self.selected,p);}if ui.add_enabled(!matches!(self.selected,0|1|2|7),egui::Button::new("Set XY + color")).on_hover_text("For buy / buy_check use Set XY. Buy RGB maximum is a separate threshold.").clicked(){self.c.set_point(self.selected,p);self.c.set_color(self.selected,c);}});});}else{ui.label("Start Camera to select a pixel.");}}
 }
 
 const BG: Color32 = Color32::from_rgb(15, 19, 27);
@@ -98,7 +98,7 @@ impl App {
     fn toolbar(&mut self, ui:&mut egui::Ui, st:&Stats, running:bool){
         ui.horizontal_wrapped(|ui|{
             ui.label(RichText::new("STICKER").size(23.).strong().color(TEXT));
-            ui.label(RichText::new("PC / 5.6").size(15.).strong().color(ACCENT));
+            ui.label(RichText::new("PC / 5.7").size(15.).strong().color(ACCENT));
             ui.separator();
             dot(ui,if running {GREEN} else {MUTED});
             ui.label(RichText::new(if running {format!("{:?}",self.mode)} else {"Idle".into()}).strong());
@@ -171,6 +171,7 @@ impl App {
                     ui.label(RichText::new("Recognition and colors").strong());
                     ui.label(RichText::new("Buy check: sample the button background, not white lettering. Preview shows all contours, even when RGB rejects a row.").small().color(MUTED));
                     ui.add_enabled_ui(editable,|ui|{
+                        ui.checkbox(&mut self.c.rgb_canny,"RGB Canny (experimental)").on_hover_text("Combines edge maps from B, G and R channels. Validate in ROI debug and Preview before use.");
                         egui::Grid::new("detect").num_columns(2).show(ui,|ui|{
                             num(ui,"Slots",&mut self.c.slot_count);num(ui,"Slot height",&mut self.c.slot_height);
                             num(ui,"Contour threshold >",&mut self.c.contours);num(ui,"Canny low",&mut self.c.canny_low);
@@ -221,6 +222,7 @@ impl App {
                 ui.heading("Recognition");ui.label(RichText::new(format!("{} / {} rows",st.rows.len(),self.c.slot_count)).small().color(MUTED));
             });
             ui.label(RichText::new(format!("Buy RGB must be < #{:06X} · contour threshold > {}",self.c.buy_color_max,self.c.contours)).small().color(MUTED));
+            ui.label(RichText::new(if self.c.rgb_canny {"Detector: RGB Canny (experimental)"}else{"Detector: grayscale Canny"}).small().color(MUTED));
             ui.label(RichText::new("Preview shows actual contours; Live/Turbo skips RGB-rejected regions.").small().color(MUTED));
             ui.separator();
             if st.rows.is_empty(){ui.label("Start Preview / FPS to inspect the current slots.");}
@@ -272,9 +274,9 @@ impl App {
             }
         }
         let Some(snapshot)=self.debug_snapshot.as_ref() else {ui.label("Waiting for first diagnostic frame...");return};
-        ui.label(format!("Snapshot {} | {} rows | Canny {}/{} | contours > {} | RGB < #{:06X}",snapshot.seq,snapshot.rows.len(),snapshot.low,snapshot.high,snapshot.threshold,snapshot.color_max));
+        ui.label(format!("Snapshot {} | {} rows | {} {}/{} | contours > {} | RGB < #{:06X}",snapshot.seq,snapshot.rows.len(),if snapshot.rgb_canny{"RGB Canny"}else{"Gray Canny"},snapshot.low,snapshot.high,snapshot.threshold,snapshot.color_max));
         if ui.button("Copy diagnostic report").clicked(){
-            let mut report=format!("ROI snapshot {} | Canny {}/{} | contours > {} | RGB < #{:06X}\n",snapshot.seq,snapshot.low,snapshot.high,snapshot.threshold,snapshot.color_max);
+            let mut report=format!("ROI snapshot {} | {} {}/{} | contours > {} | RGB < #{:06X}\n",snapshot.seq,if snapshot.rgb_canny{"RGB Canny"}else{"Gray Canny"},snapshot.low,snapshot.high,snapshot.threshold,snapshot.color_max);
             for (i,r) in snapshot.rows.iter().enumerate(){report.push_str(&format!("Slot {} ROI {},{} {}x{} RGB #{:06X} edges {} found {} kept {} rejected {} (nested/hole {}, area {})\n",i+1,r.region.x,r.region.y,r.region.w,r.region.h,r.rgb,r.edge_pixels,r.total,r.kept,r.total-r.kept,r.nested_or_hole,r.too_small));}
             ui.ctx().copy_text(report);
         }
@@ -288,7 +290,7 @@ impl App {
                 });
                 let zoom=(ui.available_width()/r.width() as f32).min(96./r.region.h as f32).max(0.1);
                 let panel_w=r.region.w as f32*zoom;
-                ui.horizontal(|ui|{ui.spacing_mut().item_spacing.x=2.*zoom;for name in ["Original","Gray","Canny","Contours"]{
+                ui.horizontal(|ui|{ui.spacing_mut().item_spacing.x=2.*zoom;for name in ["Original","Gray",if snapshot.rgb_canny{"RGB edges"}else{"Canny"},"Contours"]{
                     ui.add_sized([panel_w,18.],egui::Label::new(RichText::new(name).small().color(MUTED)));
                 }});
                 ui.add(egui::Image::new((tex.id(),Vec2::new(r.width() as f32*zoom,r.region.h as f32*zoom))));
@@ -339,7 +341,7 @@ impl eframe::App for App {
         let st=self.sync(ctx);let running=self.running();
         egui::TopBottomPanel::top("toolbar54").frame(egui::Frame::default().fill(PANEL).inner_margin(12.)).show(ctx,|ui|self.toolbar(ui,&st,running));
         egui::TopBottomPanel::bottom("footer54").frame(egui::Frame::default().fill(PANEL).inner_margin(8.)).show(ctx,|ui|{
-            ui.horizontal_wrapped(|ui|{ui.label(RichText::new("V5.6 / ROI debug").small().color(MUTED));ui.separator();ui.label(RichText::new("No price check · TURBO blind confirm · Esc to stop in active window").small().color(AMBER));});
+            ui.horizontal_wrapped(|ui|{ui.label(RichText::new("V5.7 / RGB Canny").small().color(MUTED));ui.separator();ui.label(RichText::new("No price check · TURBO blind confirm · Esc to stop in active window").small().color(AMBER));});
         });
         if self.show_settings{egui::SidePanel::right("settings55").default_width(290.).min_width(235.).resizable(true).frame(egui::Frame::default().fill(PANEL).inner_margin(9.)).show(ctx,|ui|self.settings(ui,running));}
         egui::CentralPanel::default().frame(egui::Frame::default().fill(BG).inner_margin(12.)).show(ctx,|ui|{

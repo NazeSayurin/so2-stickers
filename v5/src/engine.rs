@@ -15,14 +15,15 @@ pub struct Config {
     pub buy_color_max: u32, pub confirm_color: Option<u32>, pub update_color: Option<u32>, pub cancel_color: Option<u32>, pub ok_color: Option<u32>,
     pub refresh_ms: u64, pub confirm_wait_ms: u64, pub confirm_clicks: u32, pub after_confirm_ms: u64, pub refresh_gap_ms: u64, pub refresh_settle_ms: u64, pub max_attempts: u32,
     pub default_interval: bool,
+    pub rgb_canny: bool,
 }
 impl Default for Config {
-    fn default() -> Self { Self { top:[615,238],bottom:[638,259],buy:[915,247],confirm:[520,603],update:[303,202],cancel:[40,83],okey:[488,575],buy_check:None,confirm_check:None,update_check:None,cancel_check:None,okey_check:None,slot_count:13,slot_height:50,contours:1,canny_low:80,canny_high:160,min_contour_area:0.,buy_color_max:14015725,confirm_color:Some(15967540),update_color:Some(15724784),cancel_color:Some(16711422),ok_color:Some(15593975),refresh_ms:4000,confirm_wait_ms:80,confirm_clicks:1,after_confirm_ms:100,refresh_gap_ms:20,refresh_settle_ms:100,max_attempts:1,default_interval:false } }
+    fn default() -> Self { Self { top:[615,238],bottom:[638,259],buy:[915,247],confirm:[520,603],update:[303,202],cancel:[40,83],okey:[488,575],buy_check:None,confirm_check:None,update_check:None,cancel_check:None,okey_check:None,slot_count:13,slot_height:50,contours:1,canny_low:80,canny_high:160,min_contour_area:0.,buy_color_max:14015725,confirm_color:Some(15967540),update_color:Some(15724784),cancel_color:Some(16711422),ok_color:Some(15593975),refresh_ms:4000,confirm_wait_ms:80,confirm_clicks:1,after_confirm_ms:100,refresh_gap_ms:20,refresh_settle_ms:100,max_attempts:1,default_interval:false,rgb_canny:false } }
 }
 impl Config {
     pub fn point(&self,k:usize)->Pt { match k {0=>self.top,1=>self.bottom,2=>self.buy,3=>self.confirm,4=>self.update,5=>self.cancel,6=>self.okey,7=>self.buy_check.unwrap_or(self.buy),8=>self.confirm_check.unwrap_or(self.confirm),9=>self.update_check.unwrap_or(self.update),10=>self.cancel_check.unwrap_or(self.cancel),_=>self.okey_check.unwrap_or(self.okey)} }
     pub fn set_point(&mut self,k:usize,p:Pt) { match k {0=>self.top=p,1=>self.bottom=p,2=>self.buy=p,3=>self.confirm=p,4=>self.update=p,5=>self.cancel=p,6=>self.okey=p,7=>self.buy_check=Some(p),8=>self.confirm_check=Some(p),9=>self.update_check=Some(p),10=>self.cancel_check=Some(p),_=>self.okey_check=Some(p)} }
-    pub fn set_color(&mut self,k:usize,c:u32) { match k {2|7=>self.buy_color_max=c,3|8=>self.confirm_color=Some(c),4|9=>self.update_color=Some(c),5|10=>self.cancel_color=Some(c),6|11=>self.ok_color=Some(c),_=>{}} }
+    pub fn set_color(&mut self,k:usize,c:u32) { match k {3|8=>self.confirm_color=Some(c),4|9=>self.update_color=Some(c),5|10=>self.cancel_color=Some(c),6|11=>self.ok_color=Some(c),_=>{}} }
     pub fn turbo(&mut self) { self.confirm_wait_ms=5; self.confirm_clicks=3; self.after_confirm_ms=10; self.refresh_gap_ms=5; self.refresh_settle_ms=0; self.max_attempts=0; }
     pub fn validate(&self,w:u32,h:u32)->Result<(),String> {
         if !(1..=50).contains(&self.slot_count) || self.slot_height==0 || self.slot_height>16384 {return Err("Invalid slot count / height".into())}
@@ -58,6 +59,23 @@ fn grayscale(b:&[u8],r:Region)->Option<GrayImage> {
     let gray=b.chunks_exact(4).map(|p|((29*u32::from(p[0])+150*u32::from(p[1])+77*u32::from(p[2])+128)>>8) as u8).collect::<Vec<_>>();
     GrayImage::from_raw(r.w,r.h,gray)
 }
+// Experimental colour-aware Canny: preserve chromatic edges that have little
+// luminance contrast. A single union mask is passed to the existing contour filter.
+// Legacy grayscale mode remains the default; both scanner and debug share this.
+fn edge_map(b:&[u8],r:Region,c:&Config,gray:&GrayImage)->GrayImage {
+    if r.w<3 || r.h<3 {return GrayImage::new(r.w,r.h)}
+    let low=c.canny_low as f32; let high=c.canny_high as f32;
+    if !c.rgb_canny {return canny(gray,low,high)}
+    let mut result=GrayImage::new(r.w,r.h);
+    for channel in 0..3 {
+        let values=b.chunks_exact(4).map(|p|p[channel]).collect::<Vec<_>>();
+        if let Some(img)=GrayImage::from_raw(r.w,r.h,values) {
+            let edges=canny(&img,low,high);
+            for (dst,src) in result.pixels_mut().zip(edges.as_raw()) { dst.0[0]=dst.0[0].max(*src); }
+        }
+    }
+    result
+}
 fn accepted(t:&Contour<i32>,c:&Config)->bool {
     if t.border_type!=BorderType::Outer || t.parent.is_some(){return false}
     let p=&t.points;
@@ -67,7 +85,7 @@ fn accepted(t:&Contour<i32>,c:&Config)->bool {
 fn count_contours(b:&[u8],r:Region,c:&Config)->u32 {
     if r.w<3 || r.h<3 {return 0}
     let Some(img)=grayscale(b,r) else{return 0};
-    let e=canny(&img,c.canny_low as f32,c.canny_high as f32);
+    let e=edge_map(b,r,c,&img);
     find_contours::<i32>(&e).iter().filter(|t|accepted(t,c)).count() as u32
 }
 
@@ -80,12 +98,12 @@ pub struct DebugRow {
 }
 impl DebugRow {pub fn width(&self)->usize {self.region.w as usize*4+6}}
 #[derive(Debug)]
-pub struct DebugSnapshot {pub seq:u64,pub rows:Vec<DebugRow>,pub threshold:u32,pub color_max:u32,pub low:u32,pub high:u32}
+pub struct DebugSnapshot {pub seq:u64,pub rows:Vec<DebugRow>,pub threshold:u32,pub color_max:u32,pub low:u32,pub high:u32,pub rgb_canny:bool}
 
 pub fn debug_row(b:&[u8],r:Region,c:&Config,rgb:u32)->Option<DebugRow> {
     if b.len()!=r.bytes() || r.w==0 || r.h==0 || r.w as u64*r.h as u64>65_536 {return None}
     let img=grayscale(b,r)?;
-    let edges=if r.w<3||r.h<3 {GrayImage::new(r.w,r.h)} else {canny(&img,c.canny_low as f32,c.canny_high as f32)};
+    let edges=edge_map(b,r,c,&img);
     let contours=find_contours::<i32>(&edges);
     let total=contours.len();let mut kept=0;let mut nested_or_hole=0;let mut too_small=0;
     let w=r.w as usize;let h=r.h as usize;let pitch=w*4+6;
@@ -113,7 +131,7 @@ pub fn debug_row(b:&[u8],r:Region,c:&Config,rgb:u32)->Option<DebugRow> {
 pub fn debug_snapshot(c:&Config,r:&[Region],parts:&[&[u8]],seq:u64)->Option<DebugSnapshot> {
     let mut rows=Vec::with_capacity(c.slot_count as usize);
     for i in 0..c.slot_count as usize {rows.push(debug_row(parts[2*i],r[2*i],c,color(parts[2*i+1]))?);}
-    Some(DebugSnapshot{seq,rows,threshold:c.contours,color_max:c.buy_color_max,low:c.canny_low,high:c.canny_high})
+    Some(DebugSnapshot{seq,rows,threshold:c.contours,color_max:c.buy_color_max,low:c.canny_low,high:c.canny_high,rgb_canny:c.rgb_canny})
 }
 #[cfg(test)] mod debug_tests {
     use super::*;
@@ -145,4 +163,32 @@ impl Latch {pub fn observe(&mut self,cancel:bool,ok:bool)->(bool,Option<usize>){
 #[test]fn turbo(){let mut c=Config::default();c.turbo();assert_eq!(c.max_attempts,0);assert_eq!(c.confirm_clicks,3);}
 #[test]fn blank(){let c=Config::default();let r=regions(&c);let data=vec![0;r.iter().map(|x|x.bytes()).sum()];let p=slices(&r,&data).unwrap();let rows=Scanner::new(c.slot_count as usize).scan(&c,&r,&p,false);assert!(rows.iter().all(|r|!r.hit&&r.count==0));assert!(slices(&r,&data[..10]).is_none());}
 #[test]fn independent_check(){let mut c=Config::default();let click=c.cancel;c.set_point(10,[55,99]);assert_eq!(c.point(10),[55,99]);assert_eq!(c.cancel,click);}
+}
+
+#[cfg(test)] mod rgb_tests {
+    use super::*;
+    #[test] fn chromatic_boundary_survives_equal_luminance() {
+        let r=Region{x:0,y:0,w:40,h:40};let mut c=Config::default();
+        let mut b=vec![0;r.bytes()];
+        for (i,p) in b.chunks_exact_mut(4).enumerate(){
+            // Gray conversion gives 29 for both colors.
+            p.copy_from_slice(if i%40<20 {&[255,0,0,255]}else{&[0,0,96,255]});
+        }
+        let gray=grayscale(&b,r).unwrap();
+        assert!(gray.as_raw().iter().all(|&x|x==29));
+        assert!(edge_map(&b,r,&c,&gray).as_raw().iter().all(|&x|x==0));
+        c.rgb_canny=true;
+        assert!(edge_map(&b,r,&c,&gray).as_raw().iter().any(|&x|x>0));
+        assert_eq!(debug_row(&b,r,&c,0).unwrap().kept,count_contours(&b,r,&c) as usize);
+    }
+    #[test] fn flat_color_has_no_edges() {
+        let r=Region{x:0,y:0,w:23,h:21};let mut c=Config::default();c.rgb_canny=true;
+        let b=vec![70;r.bytes()];let gray=grayscale(&b,r).unwrap();
+        assert!(edge_map(&b,r,&c,&gray).as_raw().iter().all(|&x|x==0));
+    }
+    #[test] fn buy_sample_does_not_change_threshold() {
+        let mut c=Config::default();let before=c.buy_color_max;
+        c.set_color(2,0x839aca);c.set_color(7,0x839aca);
+        assert_eq!(before,c.buy_color_max);
+    }
 }
