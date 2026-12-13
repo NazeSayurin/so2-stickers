@@ -1,0 +1,48 @@
+{
+  "top": [
+    615,
+    238
+  ],
+  "bottom": [
+    638,
+    259
+  ],
+  "buy": [
+    915,
+    247
+  ],
+  "confirm": [
+    520,
+    603
+  ],
+  "update": [
+    303,
+    202
+  ],
+  "cancel": [
+    40,
+    83
+  ],
+  "okey": [
+    488,
+    575
+  ],
+  "slot_count": 13,
+  "slot_height": 50,
+  "contours": 1,
+  "canny_low": 80,
+  "canny_high": 160,
+  "min_contour_area": 0,
+  "buy_color_max": 14015725,
+  "cancel_color": 16711422,
+  "ok_color": 15593975,
+  "update_color": 15724784,
+  "refresh_ms": 1000,
+  "confirm_wait_ms": 80,
+  "confirm_clicks": 1,
+  "after_confirm_ms": 100,
+  "refresh_gap_ms": 20,
+  "refresh_settle_ms": 100,
+  "max_attempts": 1,
+  "confirm_color": 15967540
+}
