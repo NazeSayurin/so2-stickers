@@ -5,13 +5,13 @@ use std::{path::PathBuf,sync::{Arc,atomic::Ordering},time::{Duration,Instant}};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab { Picker, Coordinates, Detection, Timing }
 
-pub struct App{tab:SettingsTab,show_settings:bool,show_regions:bool,c:Config,path:PathBuf,windows:Vec<Choice>,children:Vec<Choice>,hwnd:isize,child:isize,session:Option<Arc<Shared>>,mode:Mode,notice:String,allow:bool,selected:usize,hover:Option<Pt>,picked:Option<Pt>,frozen:bool,picture:Option<Picture>,texture:Option<TextureHandle>,last_seq:u64,zoom:f32,metrics_at:Instant,counts:(u64,u64,u64),rates:(f64,f64,f64)}
+pub struct App{debug_snapshot:Option<Arc<engine::DebugSnapshot>>,debug_textures:Vec<TextureHandle>,debug_freeze:bool,tab:SettingsTab,show_settings:bool,show_regions:bool,c:Config,path:PathBuf,windows:Vec<Choice>,children:Vec<Choice>,hwnd:isize,child:isize,session:Option<Arc<Shared>>,mode:Mode,notice:String,allow:bool,selected:usize,hover:Option<Pt>,picked:Option<Pt>,frozen:bool,picture:Option<Picture>,texture:Option<TextureHandle>,last_seq:u64,zoom:f32,metrics_at:Instant,counts:(u64,u64,u64),rates:(f64,f64,f64)}
 impl App{
- pub fn new(cc:&eframe::CreationContext<'_>)->Self{apply_theme(&cc.egui_ctx);let path=std::env::current_exe().ok().and_then(|p|p.parent().map(|p|p.join("config.json"))).unwrap_or_else(||PathBuf::from("config.json"));let (mut c,notice)=match std::fs::read_to_string(&path){Ok(s)=>match serde_json::from_str(&s){Ok(c)=>(c,"Config loaded".into()),Err(e)=>(Config::default(),format!("Invalid config: {e}; defaults in memory"))},Err(_)=>(Config::default(),"Using defaults; save to create config.json".into())};c.refresh_ms=c.refresh_ms.max(engine::MIN_REFRESH_MS);let mut a=Self{tab:SettingsTab::Picker,show_settings:true,show_regions:true,c,path,windows:vec![],children:vec![],hwnd:0,child:0,session:None,mode:Mode::Camera,notice,allow:false,selected:0,hover:None,picked:None,frozen:false,picture:None,texture:None,last_seq:0,zoom:18.,metrics_at:Instant::now(),counts:(0,0,0),rates:(0.,0.,0.)};a.refresh_windows();a}
+ pub fn new(cc:&eframe::CreationContext<'_>)->Self{apply_theme(&cc.egui_ctx);let path=std::env::current_exe().ok().and_then(|p|p.parent().map(|p|p.join("config.json"))).unwrap_or_else(||PathBuf::from("config.json"));let (mut c,notice)=match std::fs::read_to_string(&path){Ok(s)=>match serde_json::from_str(&s){Ok(c)=>(c,"Config loaded".into()),Err(e)=>(Config::default(),format!("Invalid config: {e}; defaults in memory"))},Err(_)=>(Config::default(),"Using defaults; save to create config.json".into())};c.refresh_ms=c.refresh_ms.max(engine::MIN_REFRESH_MS);let mut a=Self{debug_snapshot:None,debug_textures:vec![],debug_freeze:false,tab:SettingsTab::Picker,show_settings:true,show_regions:true,c,path,windows:vec![],children:vec![],hwnd:0,child:0,session:None,mode:Mode::Camera,notice,allow:false,selected:0,hover:None,picked:None,frozen:false,picture:None,texture:None,last_seq:0,zoom:18.,metrics_at:Instant::now(),counts:(0,0,0),rates:(0.,0.,0.)};a.refresh_windows();a}
  fn running(&self)->bool{self.session.as_ref().is_some_and(|s|!s.done.load(Ordering::Acquire))}
  fn refresh_windows(&mut self){self.windows=win::windows();if !self.windows.iter().any(|w|w.h==self.hwnd){self.hwnd=self.windows.first().map_or(0,|w|w.h);self.child=0;}self.refresh_children();}
  fn refresh_children(&mut self){self.children=if self.hwnd==0{vec![]}else{win::children(self.hwnd)};if !self.children.iter().any(|w|w.h==self.child){self.child=0;}}
- fn start(&mut self,m:Mode){if self.running(){self.notice="Stop current session first".into();return}if matches!(m,Mode::Live|Mode::Turbo)&&!self.allow{self.notice="Enable the purchase risk acknowledgement first".into();return}let mut c=self.c.clone();if m==Mode::Turbo{c.turbo();}match Target::new(self.hwnd,self.child).and_then(|t|capture::start(t,c,m)){Ok(s)=>{self.session=Some(s);self.mode=m;self.show_settings=m==Mode::Camera;if m==Mode::Camera{self.tab=SettingsTab::Picker;}self.notice.clear();self.frozen=false;self.picture=None;self.texture=None;self.hover=None;self.picked=None;self.last_seq=0;self.metrics_at=Instant::now();self.counts=(0,0,0);self.rates=(0.,0.,0.);},Err(e)=>self.notice=e}}
+ fn start(&mut self,m:Mode){if self.running(){self.notice="Stop current session first".into();return}if matches!(m,Mode::Live|Mode::Turbo)&&!self.allow{self.notice="Enable the purchase risk acknowledgement first".into();return}let mut c=self.c.clone();if m==Mode::Turbo{c.turbo();}match Target::new(self.hwnd,self.child).and_then(|t|capture::start(t,c,m)){Ok(s)=>{self.session=Some(s);self.mode=m;self.debug_snapshot=None;self.debug_textures.clear();self.debug_freeze=false;if m==Mode::Inspect{self.allow=false;}self.show_settings=m==Mode::Camera;if m==Mode::Camera{self.tab=SettingsTab::Picker;}self.notice.clear();self.frozen=false;self.picture=None;self.texture=None;self.hover=None;self.picked=None;self.last_seq=0;self.metrics_at=Instant::now();self.counts=(0,0,0);self.rates=(0.,0.,0.);},Err(e)=>self.notice=e}}
  fn stop(&self){if let Some(s)=&self.session{s.request_stop();}}
  fn test_click(&mut self){
   if self.running(){return}
@@ -98,7 +98,7 @@ impl App {
     fn toolbar(&mut self, ui:&mut egui::Ui, st:&Stats, running:bool){
         ui.horizontal_wrapped(|ui|{
             ui.label(RichText::new("STICKER").size(23.).strong().color(TEXT));
-            ui.label(RichText::new("PC / 5.5").size(15.).strong().color(ACCENT));
+            ui.label(RichText::new("PC / 5.6").size(15.).strong().color(ACCENT));
             ui.separator();
             dot(ui,if running {GREEN} else {MUTED});
             ui.label(RichText::new(if running {format!("{:?}",self.mode)} else {"Idle".into()}).strong());
@@ -124,6 +124,7 @@ impl App {
         ui.horizontal_wrapped(|ui|{
             if ui.add_enabled(!running,egui::Button::new("Camera / pipette")).clicked(){self.start(Mode::Camera);}
             if ui.add_enabled(!running,egui::Button::new("Preview / FPS")).clicked(){self.start(Mode::Preview);}
+            if ui.add_enabled(!running,egui::Button::new("ROI debug")).on_hover_text("Inspect exact captured regions; no clicks").clicked(){self.start(Mode::Inspect);}
             if ui.add_enabled(!running&&self.allow,egui::Button::new("Live / color check")).clicked(){self.start(Mode::Live);}
             if ui.add_enabled(!running&&self.allow,egui::Button::new(RichText::new("TURBO ∞").strong().color(GREEN))).clicked(){self.start(Mode::Turbo);}
             if ui.add_enabled(running,egui::Button::new(RichText::new("STOP / Esc").strong().color(RED))).clicked(){self.stop();}
@@ -253,6 +254,54 @@ impl App {
             });
         });
     }
+    fn debug_view(&mut self,ui:&mut egui::Ui){
+        ui.heading("ROI debug / exact capture");
+        ui.label(RichText::new("Read-only mode. No clicks. These are the exact pixels and Canny settings used by the scanner.").color(MUTED));
+        ui.horizontal_wrapped(|ui|{ui.checkbox(&mut self.debug_freeze,"Freeze snapshot");ui.label(RichText::new("Green = accepted contour · red = rejected contour").color(MUTED));});
+        if !self.debug_freeze {
+            let snapshot=self.session.as_ref().and_then(|s|s.debug.lock().unwrap().clone());
+            if let Some(snapshot)=snapshot {
+                if self.debug_snapshot.as_ref().is_none_or(|old|old.seq!=snapshot.seq) {
+                    self.debug_textures.clear();
+                    for (i,r) in snapshot.rows.iter().enumerate(){
+                        let im=ColorImage::from_rgba_unmultiplied([r.width(),r.region.h as usize],&r.rgba);
+                        self.debug_textures.push(ui.ctx().load_texture(format!("roi_debug_{i}"),im,TextureOptions::NEAREST));
+                    }
+                    self.debug_snapshot=Some(snapshot);
+                }
+            }
+        }
+        let Some(snapshot)=self.debug_snapshot.as_ref() else {ui.label("Waiting for first diagnostic frame...");return};
+        ui.label(format!("Snapshot {} | {} rows | Canny {}/{} | contours > {} | RGB < #{:06X}",snapshot.seq,snapshot.rows.len(),snapshot.low,snapshot.high,snapshot.threshold,snapshot.color_max));
+        if ui.button("Copy diagnostic report").clicked(){
+            let mut report=format!("ROI snapshot {} | Canny {}/{} | contours > {} | RGB < #{:06X}\n",snapshot.seq,snapshot.low,snapshot.high,snapshot.threshold,snapshot.color_max);
+            for (i,r) in snapshot.rows.iter().enumerate(){report.push_str(&format!("Slot {} ROI {},{} {}x{} RGB #{:06X} edges {} found {} kept {} rejected {} (nested/hole {}, area {})\n",i+1,r.region.x,r.region.y,r.region.w,r.region.h,r.rgb,r.edge_pixels,r.total,r.kept,r.total-r.kept,r.nested_or_hole,r.too_small));}
+            ui.ctx().copy_text(report);
+        }
+        ui.add_space(5.);
+        for (i,(r,tex)) in snapshot.rows.iter().zip(&self.debug_textures).enumerate(){
+            card().show(ui,|ui|{
+                ui.horizontal_wrapped(|ui|{
+                    ui.label(RichText::new(format!("Slot {:02}",i+1)).strong());
+                    ui.monospace(format!("ROI ({}, {}) · {} x {} px",r.region.x,r.region.y,r.region.w,r.region.h));
+                    color_chip(ui,r.rgb);
+                });
+                let zoom=(ui.available_width()/r.width() as f32).min(96./r.region.h as f32).max(0.1);
+                let panel_w=r.region.w as f32*zoom;
+                ui.horizontal(|ui|{ui.spacing_mut().item_spacing.x=2.*zoom;for name in ["Original","Gray","Canny","Contours"]{
+                    ui.add_sized([panel_w,18.],egui::Label::new(RichText::new(name).small().color(MUTED)));
+                }});
+                ui.add(egui::Image::new((tex.id(),Vec2::new(r.width() as f32*zoom,r.region.h as f32*zoom))));
+                ui.horizontal_wrapped(|ui|{
+                    ui.label(format!("Edges: {} px | Found: {}",r.edge_pixels,r.total));
+                    ui.label(RichText::new(format!("Kept: {}",r.kept)).color(GREEN));
+                    ui.label(RichText::new(format!("Rejected: {} (nested/hole {}, area {})",r.total-r.kept,r.nested_or_hole,r.too_small)).color(RED));
+                    let label=if r.rgb>=snapshot.color_max{"RGB blocked"}else if r.kept>snapshot.threshold as usize{"Match"}else{"Below contour threshold"};
+                    ui.label(RichText::new(label).color(if label=="Match"{GREEN}else{AMBER}));
+                });
+            });ui.add_space(4.);
+        }
+    }
     fn camera_view(&mut self,ui:&mut egui::Ui){
         ui.heading("Calibration preview");
         ui.label(RichText::new("Click to lock a pixel. Use the picker to save XY and RGB.").small().color(MUTED));
@@ -290,11 +339,11 @@ impl eframe::App for App {
         let st=self.sync(ctx);let running=self.running();
         egui::TopBottomPanel::top("toolbar54").frame(egui::Frame::default().fill(PANEL).inner_margin(12.)).show(ctx,|ui|self.toolbar(ui,&st,running));
         egui::TopBottomPanel::bottom("footer54").frame(egui::Frame::default().fill(PANEL).inner_margin(8.)).show(ctx,|ui|{
-            ui.horizontal_wrapped(|ui|{ui.label(RichText::new("V5.5 / GUI").small().color(MUTED));ui.separator();ui.label(RichText::new("No price check · TURBO blind confirm · Esc to stop in active window").small().color(AMBER));});
+            ui.horizontal_wrapped(|ui|{ui.label(RichText::new("V5.6 / ROI debug").small().color(MUTED));ui.separator();ui.label(RichText::new("No price check · TURBO blind confirm · Esc to stop in active window").small().color(AMBER));});
         });
         if self.show_settings{egui::SidePanel::right("settings55").default_width(290.).min_width(235.).resizable(true).frame(egui::Frame::default().fill(PANEL).inner_margin(9.)).show(ctx,|ui|self.settings(ui,running));}
         egui::CentralPanel::default().frame(egui::Frame::default().fill(BG).inner_margin(12.)).show(ctx,|ui|{
-            if self.mode==Mode::Camera&&(running||self.picture.is_some()){self.camera_view(ui);}else{egui::ScrollArea::vertical().show(ui,|ui|self.dashboard(ui,&st,running));}
+            if self.mode==Mode::Camera&&(running||self.picture.is_some()){self.camera_view(ui);}else if self.mode==Mode::Inspect{egui::ScrollArea::vertical().show(ui,|ui|self.debug_view(ui));}else{egui::ScrollArea::vertical().show(ui,|ui|self.dashboard(ui,&st,running));}
         });
         if running{ctx.request_repaint_after(Duration::from_millis(if self.mode==Mode::Camera{65}else{250}));}
     }

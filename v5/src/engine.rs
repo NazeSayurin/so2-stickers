@@ -1,6 +1,6 @@
 use serde::{Serialize, Deserialize};
 use image::GrayImage;
-use imageproc::{edges::canny, contours::{find_contours, BorderType}};
+use imageproc::{edges::canny, contours::{find_contours, BorderType, Contour}};
 
 pub const MIN_REFRESH_MS: u64 = 4000;
 pub const STUCK_CHECK_MS: u64 = 2000;
@@ -52,17 +52,88 @@ impl Scanner {
     pub fn new(n:usize)->Self{Self{cache:(0..n).map(|_|Cache::default()).collect()}}
     pub fn scan(&mut self,c:&Config,r:&[Region],parts:&[&[u8]],first:bool)->Vec<Row>{let mut rows=Vec::new(); for i in 0..c.slot_count as usize{let col=color(parts[2*i+1]);let roi=parts[2*i]; let mut count=0; if !first || col<c.buy_color_max {let cache=&mut self.cache[i]; if cache.bytes!=roi { cache.count=count_contours(roi,r[2*i],c); cache.bytes.clear();cache.bytes.extend_from_slice(roi); }count=cache.count; } let hit=count>c.contours && col<c.buy_color_max;rows.push(Row{index:i,count,color:col,hit});if first&&hit{break;}} rows}
 }
+// The diagnostic and normal scanner use exactly the same grayscale conversion,
+// Canny implementation and contour acceptance predicate.
+fn grayscale(b:&[u8],r:Region)->Option<GrayImage> {
+    let gray=b.chunks_exact(4).map(|p|((29*u32::from(p[0])+150*u32::from(p[1])+77*u32::from(p[2])+128)>>8) as u8).collect::<Vec<_>>();
+    GrayImage::from_raw(r.w,r.h,gray)
+}
+fn accepted(t:&Contour<i32>,c:&Config)->bool {
+    if t.border_type!=BorderType::Outer || t.parent.is_some(){return false}
+    let p=&t.points;
+    let twice:i64=p.iter().zip(p.iter().cycle().skip(1)).take(p.len()).map(|(a,b)|a.x as i64*b.y as i64-a.y as i64*b.x as i64).sum();
+    twice.abs() as f64/2.>=c.min_contour_area
+}
 fn count_contours(b:&[u8],r:Region,c:&Config)->u32 {
     if r.w<3 || r.h<3 {return 0}
-    let gray=b.chunks_exact(4).map(|p|((29*u32::from(p[0])+150*u32::from(p[1])+77*u32::from(p[2])+128)>>8) as u8).collect::<Vec<_>>();
-    let Some(img)=GrayImage::from_raw(r.w,r.h,gray) else{return 0};
+    let Some(img)=grayscale(b,r) else{return 0};
     let e=canny(&img,c.canny_low as f32,c.canny_high as f32);
-    find_contours::<i32>(&e).iter().filter(|t|{
-        if t.border_type!=BorderType::Outer || t.parent.is_some(){return false}
-        let p=&t.points;
-        let twice:i64=p.iter().zip(p.iter().cycle().skip(1)).take(p.len()).map(|(a,b)|a.x as i64*b.y as i64-a.y as i64*b.x as i64).sum();
-        twice.abs() as f64/2.>=c.min_contour_area
-    }).count() as u32
+    find_contours::<i32>(&e).iter().filter(|t|accepted(t,c)).count() as u32
+}
+
+// Four side-by-side panels, with a two-pixel separator. The overlay marks
+// rejected contour points red and accepted contour points green (green wins).
+#[derive(Debug)]
+pub struct DebugRow {
+    pub region:Region, pub total:usize, pub kept:usize, pub nested_or_hole:usize,
+    pub too_small:usize, pub edge_pixels:usize, pub rgb:u32, pub rgba:Vec<u8>,
+}
+impl DebugRow {pub fn width(&self)->usize {self.region.w as usize*4+6}}
+#[derive(Debug)]
+pub struct DebugSnapshot {pub seq:u64,pub rows:Vec<DebugRow>,pub threshold:u32,pub color_max:u32,pub low:u32,pub high:u32}
+
+pub fn debug_row(b:&[u8],r:Region,c:&Config,rgb:u32)->Option<DebugRow> {
+    if b.len()!=r.bytes() || r.w==0 || r.h==0 || r.w as u64*r.h as u64>65_536 {return None}
+    let img=grayscale(b,r)?;
+    let edges=if r.w<3||r.h<3 {GrayImage::new(r.w,r.h)} else {canny(&img,c.canny_low as f32,c.canny_high as f32)};
+    let contours=find_contours::<i32>(&edges);
+    let total=contours.len();let mut kept=0;let mut nested_or_hole=0;let mut too_small=0;
+    let w=r.w as usize;let h=r.h as usize;let pitch=w*4+6;
+    let mut rgba=vec![0u8;pitch*h*4];
+    for px in rgba.chunks_exact_mut(4){px.copy_from_slice(&[35,45,59,255]);}
+    for y in 0..h {for x in 0..w {
+        let i=y*w+x;let src=&b[i*4..i*4+4];let original=[src[2],src[1],src[0],255];
+        let g=img.as_raw()[i];let e=edges.as_raw()[i];
+        for (panel,pixel) in [original,[g,g,g,255],[e,e,e,255],original].into_iter().enumerate(){
+            let j=(y*pitch+panel*(w+2)+x)*4;rgba[j..j+4].copy_from_slice(&pixel);
+        }
+    }}
+    for t in &contours {
+        if accepted(t,c){kept+=1;}else if t.border_type!=BorderType::Outer||t.parent.is_some(){nested_or_hole+=1;}else{too_small+=1;}
+    }
+    for keep in [false,true] {for t in &contours {
+        if accepted(t,c)!=keep{continue}
+        let col=if keep{[70,235,140,255]}else{[245,85,92,255]};
+        for pt in &t.points {if pt.x>=0&&pt.y>=0&&(pt.x as usize)<w&&(pt.y as usize)<h{
+            let i=(pt.y as usize*pitch+3*(w+2)+pt.x as usize)*4;rgba[i..i+4].copy_from_slice(&col);
+        }}
+    }}
+    Some(DebugRow{region:r,total,kept,nested_or_hole,too_small,edge_pixels:edges.as_raw().iter().filter(|&&v|v!=0).count(),rgb,rgba})
+}
+pub fn debug_snapshot(c:&Config,r:&[Region],parts:&[&[u8]],seq:u64)->Option<DebugSnapshot> {
+    let mut rows=Vec::with_capacity(c.slot_count as usize);
+    for i in 0..c.slot_count as usize {rows.push(debug_row(parts[2*i],r[2*i],c,color(parts[2*i+1]))?);}
+    Some(DebugSnapshot{seq,rows,threshold:c.contours,color_max:c.buy_color_max,low:c.canny_low,high:c.canny_high})
+}
+#[cfg(test)] mod debug_tests {
+    use super::*;
+    #[test] fn diagnostic_matches_scanner_on_blank_and_pattern() {
+        let c=Config::default();let r=Region{x:10,y:20,w:23,h:21};
+        for pattern in [false,true] {
+            let mut data=vec![0;r.bytes()];for p in data.chunks_exact_mut(4){p[3]=255;}
+            if pattern{for y in 5..16 {for x in 5..18 {let i=(y*23+x)*4;data[i..i+3].fill(255);}}}
+            let d=debug_row(&data,r,&c,0x839aca).unwrap();
+            assert_eq!(d.kept,count_contours(&data,r,&c) as usize);
+            assert_eq!(d.total,d.kept+d.nested_or_hole+d.too_small);
+            assert_eq!(d.rgba.len(),d.width()*r.h as usize*4);
+            if !pattern{assert_eq!(d.edge_pixels,0);assert_eq!(d.kept,0);}
+        }
+    }
+    #[test] fn diagnostic_preserves_original_color_and_location() {
+        let c=Config::default();let r=Region{x:615,y:238,w:3,h:3};let mut data=vec![0;r.bytes()];data[..4].copy_from_slice(&[11,22,33,255]);
+        let d=debug_row(&data,r,&c,0).unwrap();assert_eq!(&d.rgba[..4],&[33,22,11,255]);assert_eq!(d.region,r);
+        assert!(debug_row(&data[..4],r,&c,0).is_none());
+    }
 }
 #[derive(Default)]
 pub struct Latch {held:[bool;2]}
